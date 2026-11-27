@@ -56,6 +56,22 @@ class TestRetrievalRelevance(unittest.TestCase):
                 "tags": ["browser", "chromium"],
                 "headings": ["Protocol overview"],
             },
+            {
+                "id": "note-4",
+                "title": "About",
+                "relative_path": "Portfolio/About.md",
+                "body": "A short biography for a personal portfolio.",
+                "tags": [],
+                "headings": [],
+            },
+            {
+                "id": "note-5",
+                "title": "idea",
+                "relative_path": "Office/3ds redesign/idea.md",
+                "body": "A redesign proposal for the 3DS website.",
+                "tags": [],
+                "headings": [],
+            },
         ]
 
         with self.index_path.open(
@@ -117,6 +133,39 @@ class TestRetrievalRelevance(unittest.TestCase):
             results[0]["title"],
             "playwright issue",
         )
+
+    def test_exact_short_title_beats_incidental_semantic_match(self):
+        results = self.retriever.search(
+            "Chrome devtools protocol",
+            top_k=3,
+            use_semantic=False,
+            use_keyword=True,
+            use_graph=False,
+        )
+
+        self.assertEqual(results[0]["title"], "Chrome devtools protocol")
+
+    def test_note_lookup_keeps_stop_word_titles(self):
+        results = self.retriever.search(
+            "Find the note about About.",
+            top_k=3,
+            use_semantic=False,
+            use_keyword=True,
+            use_graph=False,
+        )
+
+        self.assertEqual(results[0]["relative_path"], "Portfolio/About.md")
+
+    def test_path_terms_disambiguate_a_generic_note_title(self):
+        results = self.retriever.search(
+            "summarize the 3DS website redesign",
+            top_k=3,
+            use_semantic=False,
+            use_keyword=True,
+            use_graph=False,
+        )
+
+        self.assertEqual(results[0]["relative_path"], "Office/3ds redesign/idea.md")
 
     def test_folder_filter_still_works(self):
         results = self.retriever.search(

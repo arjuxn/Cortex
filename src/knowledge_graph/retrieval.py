@@ -17,18 +17,47 @@ class RetrievalError(Exception):
 
 STOP_WORDS = {
     "a", "about", "all", "am", "an", "and", "any", "are", "as", "at",
-    "be", "been", "being", "brief", "briefly", "but", "by", "can", "could",
-    "describe", "did", "do", "does", "doing", "done", "explain", "faced",
+    "be", "been", "being", "brief", "briefly", "but", "by", "can", "concise", "could",
+    "describe", "did", "do", "does", "doing", "done", "explain", "faced", "find",
     "facing", "for", "from", "get", "give", "got", "had", "has", "have",
     "having", "he", "her", "here", "hers", "hey", "hi", "him", "his", "how",
-    "i", "if", "in", "into", "is", "it", "its", "just", "know", "like",
+    "i", "if", "in", "into", "is", "it", "its", "just", "know", "like", "locate",
     "me", "mean", "more", "my", "note", "notes", "of", "on", "or", "our",
-    "out", "please", "quick", "quickly", "say", "she", "should", "show",
+    "out", "please", "quick", "quickly", "say", "search", "she", "should", "show",
     "so", "some", "summarize", "summary", "tell", "than", "that", "the",
     "their", "them", "then", "there", "these", "they", "this", "those",
     "to", "too", "up", "us", "was", "we", "were", "what", "when", "where",
-    "which", "who", "whom", "why", "will", "with", "would", "you", "your",
+    "which", "who", "whom", "why", "will", "with", "would", "write", "you", "your",
 }
+
+
+_NOTE_LOOKUP_PATTERNS = (
+    re.compile(
+        r"\b(?:find|locate|open|show)\s+(?:me\s+)?(?:the\s+)?note\s+(?:about\s+)?(?P<target>.+)$",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bwhat\s+did\s+i\s+write\s+about\s+(?P<target>.+)$",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:give\s+me\s+)?(?:a\s+)?(?:concise\s+)?summary\s+of\s+(?P<target>.+)$",
+        flags=re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bin\s+(?:my\s+|the\s+)?note\s+(?:about\s+)?(?P<target>.+)$",
+        flags=re.IGNORECASE,
+    ),
+)
+
+
+def extract_note_lookup_target(query: str) -> str:
+    """Keep an explicitly requested note title intact, including stop words."""
+    for pattern in _NOTE_LOOKUP_PATTERNS:
+        match = pattern.search(str(query or "").strip())
+        if match:
+            return match.group("target").strip(" .?!:;\"'")
+    return ""
 
 
 def tokenize(text: str) -> list[str]:
@@ -509,7 +538,8 @@ class HybridRetriever:
 
         title_tokens = tokenize(" ".join([title, aliases]))
         title_terms = set(title_tokens)
-        path_terms = set(tokenize(relative_path))
+        path_tokens = tokenize(relative_path)
+        path_terms = set(path_tokens)
         heading_terms = set(tokenize(headings))
 
         title_coverage = len(query_terms & title_terms) / len(query_terms)
@@ -517,14 +547,48 @@ class HybridRetriever:
         heading_coverage = len(query_terms & heading_terms) / len(query_terms)
 
         boost = (
-            title_coverage * 0.30
-            + heading_coverage * 0.10
-            + path_coverage * 0.08
+            title_coverage * 0.35
+            + heading_coverage * 0.12
+            + path_coverage * 0.16
         )
 
         title_text = " ".join(title_tokens)
-        if normalized_query and normalized_query in title_text:
-            boost += 0.25
+        path_text = " ".join(path_tokens)
+        lookup_target = extract_note_lookup_target(query)
+        lookup_terms = set(tokenize(lookup_target))
+        lookup_normalized = " ".join(tokenize(lookup_target))
+
+        # A person asking for a note by its exact title or folder-qualified
+        # path is signaling a document lookup, not a semantic survey.  Make
+        # that deterministic signal strong enough to beat incidental mentions
+        # in long notes and embedding-neighbor noise.
+        if normalized_query and normalized_query == title_text:
+            boost += 1.50
+        elif normalized_query and normalized_query == path_text:
+            boost += 1.35
+        elif normalized_query and normalized_query in title_text:
+            boost += 0.70
+        elif normalized_query and normalized_query in path_text:
+            boost += 0.55
+
+        # Use the exact target named in a note-lookup request. This preserves
+        # legitimate titles such as "About" that are otherwise conversational
+        # stop words, and it prevents a broad body mention from winning.
+        if lookup_normalized and lookup_normalized == title_text:
+            boost += 1.75
+        elif lookup_normalized and lookup_normalized == path_text:
+            boost += 1.55
+        elif lookup_normalized and lookup_normalized in title_text:
+            boost += 0.85
+        elif lookup_normalized and lookup_normalized in path_text:
+            boost += 0.70
+
+        # A two-or-more-term folder/title overlap is a useful target signal
+        # even when the query includes a descriptive word absent from the path.
+        match_terms = lookup_terms or query_terms
+        metadata_overlap = len(match_terms & (title_terms | path_terms))
+        if len(match_terms) >= 2 and metadata_overlap >= 2:
+            boost += 0.90 * (metadata_overlap / len(match_terms))
 
         return boost
 
@@ -663,6 +727,7 @@ class HybridRetriever:
 
         query_terms = set(extract_query_terms(query))
         filtered = [results[0]]
+        top_is_explicit_note_lookup = results[0].get("title_match_score", 0.0) >= 0.75
 
         # Strong top match: require meaningful relative score or direct lexical/semantic hit.
         min_relative = 0.28 if top_score >= 0.45 else 0.20
@@ -677,6 +742,12 @@ class HybridRetriever:
                 item.get("graph_reasons")
                 and any(r.startswith(("Linked from", "Links to")) for r in item["graph_reasons"])
             )
+
+            # Once a title/path lookup has a decisive top result, including
+            # loosely related semantic neighbors only dilutes answer evidence.
+            # Keep another result only if it is itself a direct metadata match.
+            if top_is_explicit_note_lookup and title_boost < 0.55:
+                continue
 
             if score < min_absolute:
                 continue

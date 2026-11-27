@@ -1,6 +1,7 @@
 """Retrieval and evidence quality evaluation utilities."""
 
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 import math
 import time
 
@@ -14,6 +15,67 @@ class EvaluationCase:
     expected_paths: list[str]
     folder: str | None = None
     forbidden_paths: list[str] = field(default_factory=list)
+
+
+def _note_reference(record: dict) -> str:
+    """Return a human-readable, reasonably disambiguated note reference."""
+    title = str(record.get("title", "")).strip()
+    path = str(record.get("relative_path", "")).replace("\\", "/")
+    stem = PurePosixPath(path).stem.replace("_", " ").strip()
+    parent = PurePosixPath(path).parent.name.replace("_", " ").strip()
+
+    # Names such as "idea" are common and are not useful retrieval anchors
+    # on their own. Pair them with their parent folder as a person would.
+    if not title or title.casefold() in {"idea", "note", "notes", "untitled"}:
+        return " ".join(part for part in (parent, stem) if part).strip() or stem
+    return title
+
+
+def generate_synthetic_cases(
+    records: list[dict],
+    total_cases: int = 100,
+) -> list[EvaluationCase]:
+    """
+    Generate deterministic, note-grounded retrieval checks from a vault.
+
+    Each query is a normal request someone could make in Cortex.  The expected
+    result is deliberately the source note used to construct that query, so
+    the suite measures whether title, heading, path, and natural-language
+    summary requests return the intended document at rank one.
+    """
+    if total_cases < 1:
+        return []
+
+    usable = [
+        record for record in records
+        if str(record.get("relative_path", "")).strip()
+    ]
+    if not usable:
+        return []
+
+    usable.sort(key=lambda record: str(record["relative_path"]).casefold())
+    cases: list[EvaluationCase] = []
+
+    for index in range(total_cases):
+        record = usable[index % len(usable)]
+        path = str(record["relative_path"])
+        reference = _note_reference(record)
+        headings = [str(value).strip() for value in record.get("headings", []) if str(value).strip()]
+        heading = headings[index % len(headings)] if headings else ""
+        template = index % 4
+
+        if template == 0:
+            query = f"What did I write about {reference}?"
+        elif template == 1:
+            query = f"Give me a concise summary of {reference}."
+        elif template == 2 and heading:
+            query = f"Explain {heading} in my note about {reference}."
+        else:
+            query = f"Find the note about {reference}."
+
+        cases.append(EvaluationCase(query=query, expected_paths=[path]))
+
+    return cases
 
 
 @dataclass

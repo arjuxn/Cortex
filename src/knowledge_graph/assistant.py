@@ -80,18 +80,34 @@ class AssistantResponse:
 # Query intent classification
 # ---------------------------------------------------------------------------
 
-_BROAD_QUERY_SIGNALS = {
-    "critique", "judge", "assess", "evaluate", "review", "overview",
-    "survey", "summarize", "summary", "compare", "contrast", "feedback",
-    "thoughts", "opinion", "overall", "general", "broad", "coverage",
-    "depth", "quality", "strength", "weakness", "gap",
+_CRITIQUE_QUERY_SIGNALS = {
+    "critique", "judge", "assess", "evaluate", "review", "feedback",
+    "quality", "strength", "weakness", "gap",
+}
+
+_BROAD_QUERY_PHRASES = {
+    "across my notes",
+    "all my notes",
+    "my whole vault",
+    "in my vault",
+    "main themes",
+    "common themes",
+    "compare my notes",
 }
 
 
+def _is_critique_query(query: str) -> bool:
+    """Return true only when the person explicitly asks to evaluate notes."""
+    tokens = set(extract_query_terms(query))
+    return bool(tokens & _CRITIQUE_QUERY_SIGNALS)
+
+
 def _is_broad_query(query: str) -> bool:
-    """Return True if the query asks for assessment/survey across multiple notes."""
-    tokens = set(query.casefold().split())
-    return bool(tokens & _BROAD_QUERY_SIGNALS)
+    """Return true when the person explicitly requests a vault-wide synthesis."""
+    normalized = " ".join(query.casefold().split())
+    return _is_critique_query(query) or any(
+        phrase in normalized for phrase in _BROAD_QUERY_PHRASES
+    )
 
 
 class LocalAssistant:
@@ -299,14 +315,13 @@ Rules:
         evidence: list,
         history: list[dict] | None = None,
         broad: bool = False,
+        critique: bool = False,
     ) -> list[dict]:
         """Build model messages from complete evidence passages and optional chat history."""
         normalized_evidence = self._coerce_evidence(evidence)
         context = self.evidence_selector.format_evidence(normalized_evidence)
 
-        system_prompt = (
-            self.CRITIQUE_SYSTEM_PROMPT if broad else self.SYSTEM_PROMPT
-        )
+        system_prompt = self.CRITIQUE_SYSTEM_PROMPT if critique else self.SYSTEM_PROMPT
 
         messages: list[dict] = [
             {
@@ -325,7 +340,7 @@ Rules:
                         "content": content[:1200],
                     })
 
-        if broad:
+        if critique:
             user_prompt = f"""
 Question / Task: {query}
 
@@ -635,6 +650,7 @@ Answer directly using only the evidence above and cite sources as [1], [2], etc.
 
         started_at = time.perf_counter()
         broad = _is_broad_query(query)
+        critique = _is_critique_query(query)
 
         sources, evidence = self._retrieve_sources_and_evidence(
             query=query,
@@ -678,14 +694,16 @@ Answer directly using only the evidence above and cite sources as [1], [2], etc.
             evidence=evidence,
             history=history,
             broad=broad,
+            critique=critique,
         )
 
         answer = self._generate(messages)
         answer = self._validate_citations(answer, sources)
 
-        # For broad/critique queries, skip strict validation — the LLM is
-        # synthesising across sources so claim-level lexical overlap will be low.
-        if not broad:
+        # Critiques evaluate the supplied notes rather than restating them, so
+        # claim-level lexical grounding is intentionally lower. A summary is
+        # still a normal evidence-grounded answer and must be validated.
+        if not critique:
             supported, _ = self.evidence_selector.validate_answer(answer, evidence)
             if not supported or not answer:
                 answer = self.evidence_selector.fallback_answer(evidence)
@@ -729,6 +747,7 @@ Answer directly using only the evidence above and cite sources as [1], [2], etc.
 
         started_at = time.perf_counter()
         broad = _is_broad_query(query)
+        critique = _is_critique_query(query)
         yield {"event": "status", "data": {"phase": "retrieving"}}
 
         try:
@@ -792,6 +811,7 @@ Answer directly using only the evidence above and cite sources as [1], [2], etc.
             evidence=evidence,
             history=history,
             broad=broad,
+            critique=critique,
         )
 
         # Accumulate only the post-think answer tokens (think-stripping happens
@@ -811,9 +831,8 @@ Answer directly using only the evidence above and cite sources as [1], [2], etc.
         final_answer = self._validate_citations(final_answer, sources)
 
         # Streaming must uphold the same grounded-answer contract as ask().
-        # Broad/critique answers are exempt because they synthesise across notes
-        # and claim-level lexical overlap is intentionally lower.
-        if not broad:
+        # Only explicit critiques are exempt for the same reason as ask().
+        if not critique:
             supported, _ = self.evidence_selector.validate_answer(
                 final_answer,
                 evidence,

@@ -8,6 +8,7 @@ from src.knowledge_graph.assistant import (
     AssistantError,
     LocalAssistant,
 )
+from src.knowledge_graph.assistant import _is_broad_query, _is_critique_query
 
 
 class FakeRetriever:
@@ -44,6 +45,30 @@ class EmptyRetriever:
 
 
 class TestLocalAssistant(unittest.TestCase):
+
+    def test_summary_is_not_misclassified_as_a_critique(self):
+        self.assertFalse(_is_critique_query("Summarize my 3DS redesign idea"))
+        self.assertFalse(_is_broad_query("Summarize my 3DS redesign idea"))
+        self.assertTrue(_is_critique_query("Critique the quality of my notes"))
+
+    def test_summary_uses_the_normal_grounded_prompt(self):
+        assistant = LocalAssistant(retriever=FakeRetriever())
+        messages = assistant._build_messages(
+            query="Summarize my 3DS redesign idea",
+            evidence=[
+                {
+                    "citation_id": 1,
+                    "relative_path": "Office/3ds redesign/idea.md",
+                    "title": "idea",
+                    "text": "The site is an interactive product journey.",
+                }
+            ],
+            broad=False,
+            critique=False,
+        )
+
+        self.assertEqual(messages[0]["content"], assistant.SYSTEM_PROMPT)
+        self.assertNotIn("structured critique", messages[-1]["content"].casefold())
 
     def setUp(self):
         self.assistant = LocalAssistant(
