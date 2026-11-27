@@ -1,0 +1,28 @@
+
+vault:
+  path: ""
+  watch_changes: true
+  watch_interval_seconds: 2
+  watch_debounce_seconds: 2
+  excluded_directories:
+    - .obsidian
+    - .git
+    - .trash
+    - .venv
+    - venv
+    - node_modules
+    - __pycache__
+
+assistant:
+  provider: ollama
+  model: qwen3:4b
+  ollama_url: http://localhost:11434
+  temperature: 0.2
+  request_timeout: 300
+
+retrieval:
+  max_files: 10
+  max_context_chars: 18000
+
+storage:
+  directory: data
